@@ -37,7 +37,54 @@ const PasswordLeakReport = ({ data, isSubscribed, email }) => {
   const maskSensitiveData = (data, isSubscribed) => {
     if (isSubscribed) return data
     if (!data) return '••••••••'
-    return data.length > 4 ? data.substring(0, 3) + '••••••••' : '••••••••'
+    return data.length > 4 ? data.substring(0, 4) + '••••••••' : '••••••••'
+  }
+
+  const isSimpleLeakData = (leakData) => {
+    if (!leakData || !Array.isArray(leakData) || leakData.length === 0) return false
+    
+    // Check if all entries have only simple fields
+    return leakData.every(entry => {
+      const keys = Object.keys(entry)
+      // Allow only basic authentication fields
+      const allowedFields = ['Email', 'Username', 'Password', 'Password(SHA1)', 'Password(MD5)', 'Password(MD5+Salt)', 'Salt']
+      const hasOnlyAllowedFields = keys.every(key => allowedFields.includes(key))
+      
+      // Must have at least email or username, and ideally a password field
+      const hasBasicAuth = keys.includes('Email') || keys.includes('Username')
+      
+      return hasOnlyAllowedFields && hasBasicAuth && keys.length <= 4
+    })
+  }
+
+  const renderSimpleLeakTable = (simpleLeaks) => {
+    if (simpleLeaks.length === 0) return null
+
+    return (
+      <div className="leak-table-container">
+        <div className="leak-header">
+          <h3>Authentication Leaks ({simpleLeaks.length} entries)</h3>
+        </div>
+        <table className="simple-leak-table">
+          <thead>
+            <tr>
+              <th>Source</th>
+              <th>Email/Username</th>
+              <th>Password</th>
+            </tr>
+          </thead>
+          <tbody>
+            {simpleLeaks.map((leak, index) => (
+              <tr key={`simple-leak-${index}`}>
+                <td>{leak.source}</td>
+                <td>{maskSensitiveData(leak.Email || leak.Username || 'N/A', isSubscribed)}</td>
+                <td>{maskSensitiveData(leak.Password || leak['Password(SHA1)'] || leak['Password(MD5)'] || leak['Password(MD5+Salt)'] || 'N/A', isSubscribed)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
   }
 
   const getPreviewData = () => {
@@ -47,104 +94,149 @@ const PasswordLeakReport = ({ data, isSubscribed, email }) => {
       return total + (data[leakName].Data?.length || 0)
     }, 0)
 
-    // Show preview of first 3 leaks with limited data
-    const previewLeaks = leakNames.slice(0, 3).map(leakName => ({
-      name: leakName,
-      description: data[leakName].Description?.substring(0, 120) + '...',
-      count: data[leakName].Data?.length || 0,
-      sampleData: data[leakName].Data?.slice(0, 2) || [] // Show max 2 entries
-    }))
+    // Separate simple and complex leaks
+    const simpleLeaks = []
+    const complexLeaks = []
 
-    return { totalLeaks, totalPasswords, previewLeaks }
+    leakNames.forEach(leakName => {
+      const leakData = data[leakName].Data || []
+      if (isSimpleLeakData(leakData)) {
+        // Collect all entries from simple leaks with their source
+        leakData.forEach(entry => {
+          simpleLeaks.push({
+            ...entry,
+            source: leakName
+          })
+        })
+      } else {
+        complexLeaks.push({
+          name: leakName,
+          description: data[leakName].Description?.substring(0, 120) + '...',
+          count: leakData.length,
+          sampleData: leakData.slice(0, 2)
+        })
+      }
+    })
+
+    // For preview, limit simple leaks
+    const previewSimpleLeaks = simpleLeaks.slice(0, 6)
+    const previewComplexLeaks = complexLeaks.slice(0, 3)
+
+    return { 
+      totalLeaks, 
+      totalPasswords, 
+      simpleLeaks: previewSimpleLeaks,
+      complexLeaks: previewComplexLeaks,
+      totalSimpleLeaks: simpleLeaks.length,
+      totalComplexLeaks: complexLeaks.length
+    }
   }
 
   const getFullData = () => {
-    return Object.keys(data).map(leakName => ({
-      name: leakName,
-      description: data[leakName].Description,
-      data: data[leakName].Data || []
-    }))
+    const simpleLeaks = []
+    const complexLeaks = []
+
+    Object.keys(data).forEach(leakName => {
+      const leakData = data[leakName].Data || []
+      if (isSimpleLeakData(leakData)) {
+        leakData.forEach(entry => {
+          simpleLeaks.push({
+            ...entry,
+            source: leakName
+          })
+        })
+      } else {
+        complexLeaks.push({
+          name: leakName,
+          description: data[leakName].Description,
+          data: leakData
+        })
+      }
+    })
+
+    return { simpleLeaks, complexLeaks }
   }
 
   const preview = getPreviewData()
   const fullData = getFullData()
+
+  const renderComplexLeakCard = (leak, isPreview = false) => {
+    // Render as complex card for data with additional fields
+    const dataToShow = isPreview ? leak.sampleData : leak.data?.slice(0, 5) || []
+    const headerText = isPreview ? "Sample Exposed Data:" : "Exposed Data:"
+
+    return (
+      <div key={leak.name} className="leak-card">
+        <div className="leak-header">
+          <h4>{leak.name}</h4>
+          <span className="entry-count">{leak.data?.length || leak.count || 0} entries</span>
+        </div>
+        <p className="leak-description">{leak.description?.substring(0, 120)}...</p>
+        
+        <div className="exposed-data-compact">
+          <h5>{headerText}</h5>
+          <div className="data-table-compact">
+            {dataToShow.map((item, itemIndex) => (
+              <div key={itemIndex} className="data-row-compact">
+                {Object.entries(item).map(([key, value]) => (
+                  <span key={key}>
+                    <strong>{key}:</strong> {maskSensitiveData(value, isSubscribed)}
+                  </span>
+                ))}
+              </div>
+            ))}
+            {isPreview && leak.count > 2 && (
+              <div className="more-entries">+{leak.count - 2} more entries hidden</div>
+            )}
+            {!isPreview && leak.data && leak.data.length > 5 && (
+              <div className="show-more">
+                <button className="show-more-btn">Show all {leak.data.length} entries</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="password-leak-report">
       <div className="report-header">
         <h2>🚨 Password Leak Analysis</h2>
         <div className="threat-summary">
-          <p>Your email <strong>{email}</strong> was found in <strong>{preview.totalLeaks}</strong> data breaches with <strong>{preview.totalPasswords}</strong> exposed passwords</p>
+          <p>🚨 CRITICAL ALERT: Your email <strong>{email}</strong> was COMPROMISED in <strong>{preview.totalLeaks}</strong> data breaches with <strong>{preview.totalPasswords}</strong> passwords STOLEN and being sold to hackers</p>
         </div>
       </div>
 
       {!isSubscribed ? (
         <div className="preview-section">
-          <div className="leaks-grid" ref={previewGridRef}>
-            {preview.previewLeaks.map((leak, index) => (
-              <div key={index} className="leak-card">
-                <div className="leak-header">
-                  <h4>{leak.name}</h4>
-                </div>
-                <p className="leak-description">{leak.description}</p>
-                
-                <div className="sample-data-compact">
-                  <h5>Sample Exposed Data:</h5>
-                  {leak.sampleData.map((item, itemIndex) => (
-                    <div key={itemIndex} className="data-row-compact">
-                      <span>Email: {maskSensitiveData(item.Email, false)}</span>
-                      <span>Password: {maskSensitiveData(item.Password, false)}</span>
-                      {item['Leak Site'] && (
-                        <span>Site: {maskSensitiveData(item['Leak Site'], false)}</span>
-                      )}
-                    </div>
-                  ))}
-                  {leak.count > 2 && (
-                    <div className="more-entries">+{leak.count - 2} more entries hidden</div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+          {/* Simple leaks table first */}
+          {preview.simpleLeaks && preview.simpleLeaks.length > 0 && renderSimpleLeakTable(preview.simpleLeaks)}
           
-          {preview.totalLeaks > 3 && (
+          {/* Complex leaks as cards */}
+          {preview.complexLeaks && preview.complexLeaks.length > 0 && (
+            <div className="leaks-grid" ref={previewGridRef}>
+              {preview.complexLeaks.map(leak => renderComplexLeakCard(leak, true))}
+            </div>
+          )}
+          
+          {(preview.totalComplexLeaks > 3 || preview.totalSimpleLeaks > 6) && (
             <div className="preview-footer">
-              <p>+ {preview.totalLeaks - 3} more breaches hidden • Subscribe to see full details</p>
+              <p>⚠️ + {Math.max(0, (preview.totalComplexLeaks - 3) + Math.max(0, preview.totalSimpleLeaks - 6))} more ACTIVE BREACHES hidden • Hackers are using this data to steal from you RIGHT NOW</p>
             </div>
           )}
         </div>
       ) : (
         <div className="full-section">
-          <div className="leaks-grid" ref={fullGridRef}>
-            {fullData.map((leak, index) => (
-              <div key={index} className="leak-card">
-                <div className="leak-header">
-                  <h4>{leak.name}</h4>
-                </div>
-                <p className="leak-description">{leak.description?.substring(0, 120)}...</p>
-                
-                <div className="exposed-data-compact">
-                  <h5>Exposed Data:</h5>
-                  <div className="data-table-compact">
-                    {leak.data.slice(0, 5).map((item, itemIndex) => (
-                      <div key={itemIndex} className="data-row-compact">
-                        <span>Email: {maskSensitiveData(item.Email, true)}</span>
-                        {item.Password && <span>Password: {maskSensitiveData(item.Password, true)}</span>}
-                        {item['Password(SHA1)'] && <span>Hash: {maskSensitiveData(item['Password(SHA1)'], true)}</span>}
-                        {item.Username && <span>Username: {maskSensitiveData(item.Username, true)}</span>}
-                        {item['Leak Site'] && <span>Site: {maskSensitiveData(item['Leak Site'], true)}</span>}
-                      </div>
-                    ))}
-                    {leak.data.length > 5 && (
-                      <div className="show-more">
-                        <button className="show-more-btn">Show all {leak.data.length} entries</button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+          {/* Simple leaks table first */}
+          {fullData.simpleLeaks && fullData.simpleLeaks.length > 0 && renderSimpleLeakTable(fullData.simpleLeaks)}
+          
+          {/* Complex leaks as cards */}
+          {fullData.complexLeaks && fullData.complexLeaks.length > 0 && (
+            <div className="leaks-grid" ref={fullGridRef}>
+              {fullData.complexLeaks.map(leak => renderComplexLeakCard(leak, false))}
+            </div>
+          )}
         </div>
       )}
     </div>
